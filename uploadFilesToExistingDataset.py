@@ -1,84 +1,92 @@
-#!/usr/bin/python3
+"""
+Mass upload files to an existing dataset in a Harvard Dataverse.
+"""
 
 import argparse
 import json
 import os
 import time
 from functools import partial
-from os.path import join
+from os.path import join, isfile
 
 from pyDataverse.api import NativeApi
 
-from upload_uitilities import maximumRetryCount, errorFiles, totalErrors, vp, upload, root, \
-    maximumWaitBetweenRetries
+from upload_uitilities import maximum_retry_count, error_files, total_errors, vp, upload, \
+    maximum_wait_between_retries
 from zip_images import scan_and_zip
 
-##### ARGUMENT PARSING BEGIN #####
+# import default paths from globals
+from globals import DEFAULT_ROOT, ZIP_OUTPUT_DIR_NAME
 
-_csv = partial(str.split, sep=',')  # partial function needed for parsing csv-typed arguments
-argparser = argparse.ArgumentParser(description='Mass upload files to existing dataset in a Harvard Dataverse.',
-                                    argument_default=[])
-argparser.add_argument('-d', '--dataset', dest='dataset', required=True, help='Dataset pid to upload to.')
-argparser.add_argument('-u', '--dataverseBaseUrl', dest='baseUrl', required=True,
-                       help='Dataverse base URL to upload to.')
-argparser.add_argument('-k', '--apiKey', dest='apiKey', default=os.environ.get('DataverseApiKey'),
-                       help='Dataverse API key/token; you can also specify the DataverseApiKey environment variable instead.')
-argparser.add_argument('-v', '--verbose', dest='verbosity', action='count', default=0, help='Verbosity level.')
-argparser.add_argument('--description', dest='description', help='File description to set for all files.')
-argparser.add_argument('--tags', dest='tags', type=_csv,
-                       help='Comma delimited list of file tags (aka categories) to set for all files. Allowed values are usually: Documentation, Data, Code; however, custom tags are usually allowed')
-# It seems that tabular tags cannot be currently uploaded through the API. Until this is fixed, I disabled this feature.
-# argparser.add_argument('--tabularTags', dest ='tabularTags', type=_csv,
-#                       help='Comma delimited list of tabular file tags to set for all files. Allowed values are usually: Geospatial, Time Series, Event, Network, Panel, Genomics, Survey')
-argparser.add_argument("infile", nargs='+',
-                       help='The name(s) of the file(s) to upload, with path. Relative path is preferable, as path in the command line will be stored in Dataverse as file path.')
-args = argparser.parse_args()
-api = NativeApi(args.baseUrl, args.apiKey)
+_csv = partial(str.split, sep=",")
 
 
-##### INITIALIZATION BEGIN #####
+def main() -> None:
+    argparser = argparse.ArgumentParser(description="Mass upload files to existing dataset in a Harvard Dataverse.")
+    argparser.add_argument("-d", "--dataset", dest="dataset", required=True, help="Dataset pid to upload to.")
+    argparser.add_argument("-u", "--dataverseBaseUrl", dest="base_url", required=True, help="Dataverse base URL.")
+    argparser.add_argument("-k", "--apiKey", dest="api_key", default=os.environ.get("DataverseApiKey"),
+                           help="Dataverse API key/token; or set DataverseApiKey env var")
+    argparser.add_argument("-v", "--verbose", dest="verbosity", action="count", default=0, help="Verbosity level.")
+    argparser.add_argument("--description", dest="description", help="File description to set for all files.")
+    argparser.add_argument("--tags", dest="tags", type=_csv, help="Comma delimited list of file tags")
+    argparser.add_argument("infile", nargs="+",
+                           help="The name(s) of the file(s) to upload, or a directory to scan for zip files.")
+    args = argparser.parse_args()
 
-if not args.apiKey:
-    print("ERROR: API key/token must be defined either on the command line or in an environment variable.")
-    exit(argparser.print_usage())
+    if not args.api_key:
+        print("ERROR: API key/token must be defined either on the command line or in an environment variable.")
+        argparser.print_usage()
+        return
 
-root = "D:\\NextCloud\\CloudDetection\\kepek\\png"
-scan_and_zip(root, "D:\\work\\im", root, args, api)
+    api = NativeApi(args.base_url, args.api_key)
 
-##### MAIN LOOP FOR PROCESSING FILE UPLOADS BEGIN #####
-# args.infile = os.listdir(args.infile[0])
-args.infile = os.listdir(root)
+    # use provided infile[0] as root dir if it is a directory, otherwise fall back to DEFAULT_ROOT
+    provided = args.infile[0]
+    root_dir = provided if os.path.isdir(provided) else DEFAULT_ROOT
 
-for filename in args.infile:
-    if len(fn) < 2 or fn[1] != "zip":
-        continue
-    if totalErrors > 0:
-        time.sleep(
-            0.1)  # there seems to be a bug in dataverse if files are uploaded to the same dataverse too rapidly.
-        # A 0.1s delay seems to fix it -- mostly... We will only wait here if there was a previous error.
-    # directoryLabel = os.path.dirname(filename)
-    fn = filename.split(".")
-    filesize = os.lstat(join(root, filename)).st_size
-    fileMetadata = {"filename": filename, "directoryLabel": "total_sky_images"}
-    fileMetadata = json.dumps(fileMetadata)
-    vp(1, "File size: %d" % filesize)
-    currentUploadErrors = 0
-    uploadSuccess = False
-    while not uploadSuccess:
-        try:
-            upload(filesize, join(root, filename), fileMetadata, args, api)
-            uploadSuccess = True
-        except NotImplementedError as e:
-            print(e)
+    # ensure output path for created zips exists (use ZIP_OUTPUT_DIR_NAME from globals)
+    output_path = os.path.join(os.getcwd(), ZIP_OUTPUT_DIR_NAME)
+    os.makedirs(output_path, exist_ok=True)
+
+    # produce zip archives (scan_and_zip handles uploading each archive after creation)
+    scan_and_zip(root_dir, output_path, root_dir, args, api)
+
+    # Collect zip files in output_path and upload any remaining zip files (if not already uploaded)
+    for filename in os.listdir(output_path):
+        if not filename.lower().endswith(".zip"):
             continue
-        except RuntimeError as e:
-            currentUploadErrors += 1
-            if currentUploadErrors > maximumRetryCount:
-                errorFiles += 1
+        filepath = join(output_path, filename)
+        if not isfile(filepath):
+            continue
+
+        if total_errors > 0:
+            time.sleep(0.1)  # small delay after errors
+        filesize = os.lstat(filepath).st_size
+        file_metadata = {"filename": filename, "directoryLabel": "total_sky_images"}
+        file_metadata_json = json.dumps(file_metadata)
+        vp(1, f"File size: {filesize}", None, args)
+
+        current_upload_errors = 0
+        upload_success = False
+        while not upload_success:
+            try:
+                upload(filesize, filepath, file_metadata_json, args, api)
+                upload_success = True
+            except NotImplementedError as e:
+                print(e)
                 break
-            retryDelay = min(2 ** (currentUploadErrors - 1), maximumWaitBetweenRetries)
-            print("Retrying upload of %s after waiting %d seconds." % (filename, retryDelay))
-            time.sleep(retryDelay)
+            except RuntimeError:
+                current_upload_errors += 1
+                if current_upload_errors > maximum_retry_count:
+                    # increment error_files counter in module if desired; keep state handling minimal here
+                    break
+                retry_delay = min(2 ** (current_upload_errors - 1), maximum_wait_between_retries)
+                print(f"Retrying upload of {filename} after waiting {retry_delay} seconds.")
+                time.sleep(retry_delay)
+
+    print()  # newline for progress output
 
 
-print()  # normal progress indicator needs a newline at the end
+if __name__ == "__main__":
+    main()

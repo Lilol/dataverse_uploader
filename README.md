@@ -31,6 +31,23 @@ Configuration / Environment variables
 - DataverseMassUploaderMaximumRetryCount — (optional) maximum retry attempts for uploads.
 - DataverseMassUploaderMaximumWaitBetweenRetries — (optional) maximum wait between retries (seconds).
 
+Project path settings (globals.py)
+- New file: C:\work\dataverse_uploader\globals.py
+  - DEFAULT_ROOT: default root directory where image/files live (used if you don't pass a directory to the uploader).
+  - ZIP_OUTPUT_DIR_NAME: name (or path) for the folder where zip archives will be created (relative to cwd unless you set an absolute path).
+- You can modify these values directly in globals.py or set the corresponding environment variables:
+  - DATAVERSE_MASS_UPLOADER_ROOT overrides DEFAULT_ROOT
+  - DATAVERSE_ZIP_OUTPUT_DIR overrides ZIP_OUTPUT_DIR_NAME
+
+Examples
+- To change defaults without editing code, set environment variables and then run the scripts:
+  - Windows (PowerShell):
+    $Env:DATAVERSE_MASS_UPLOADER_ROOT = "C:\data\images"
+    $Env:DATAVERSE_ZIP_OUTPUT_DIR = "my_zips"
+  - Linux/macOS:
+    export DATAVERSE_MASS_UPLOADER_ROOT="/home/user/images"
+    export DATAVERSE_ZIP_OUTPUT_DIR="my_zips"
+
 Notes
 - Scripts currently include some hard-coded paths (e.g. root paths in uploader and zip scripts). Adjust those paths or pass appropriate arguments where supported.
 - curl is optional but recommended for large file transfers. If curl is not available and a file exceeds the threshold, the uploader will raise an error.
